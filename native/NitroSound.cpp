@@ -47,7 +47,14 @@ struct SoundRuntime {
                 auto& alarm=alarms[i];
                 if(cmd.id==12) {
                     if(!alarm.configured)throw std::runtime_error("Starting an unconfigured sound alarm");
-                    if(!alarm.active) {alarm.next=elapsed+ticks(alarm.tick);alarm.active=true;}
+                    // The callback runs 1 ms after the alarm's time, as on the DS,
+                    // where it reaches ARM9 through IPC and a thread wakeup. A PCM
+                    // channel starts a few samples late (see SoundMixer::start), so
+                    // a stream refill run at the alarm's exact time overwrote the
+                    // last 3 samples of each block before they were played: a
+                    // 64 Hz buzz under all streamed music. (The periodic repeats
+                    // keep this offset.)
+                    if(!alarm.active) {alarm.next=elapsed+ticks(alarm.tick)+std::uint64_t(16756991)*mixer.outputRate()/1000;alarm.active=true;}
                 }else alarm.active=false;
             }
             break;
