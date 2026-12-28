@@ -10,9 +10,20 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <link.h>
+#include <pthread.h>
+#include <utility>
+#include <vector>
+namespace pc {
+// The running SDK thread's stack (NitroThreads; absent from the build tools).
+__attribute__((weak)) bool currentStack(std::uintptr_t& low,std::uintptr_t& high);
+}
+#endif
 
 namespace {
 struct Allocation { std::size_t size, alignment; void* heap; };
@@ -123,6 +134,7 @@ bool isGameTextPointer(std::uintptr_t value) {
         --it;const auto start=reinterpret_cast<std::uintptr_t>(it->first);
         if(value>=start&&value-start<it->second.size)return true;
     }
+#ifdef _WIN32
     MEMORY_BASIC_INFORMATION info{};
     if(!VirtualQuery(reinterpret_cast<void*>(value),&info,sizeof(info))||info.State!=MEM_COMMIT||
         (info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||!(info.Protect&(PAGE_READONLY|PAGE_READWRITE|PAGE_WRITECOPY)))return false;
@@ -131,6 +143,36 @@ bool isGameTextPointer(std::uintptr_t value) {
     // Only committed bytes in active caller frames can hold a supplied string.
     if(value>=std::max<std::uintptr_t>(low,reinterpret_cast<std::uintptr_t>(&info))&&value<high)return true;
     return info.Type==MEM_IMAGE&&info.AllocationBase==GetModuleHandleW(nullptr);
+#else
+    // Active caller frames of the running SDK thread (its fiber's stack).
+    std::uintptr_t low=0,high=0;
+    const auto here=reinterpret_cast<std::uintptr_t>(&low);
+    if(!(currentStack && currentStack(low,high))) {
+        pthread_attr_t attributes;void* base=nullptr;std::size_t size=0;
+        if(pthread_getattr_np(pthread_self(),&attributes)==0) {
+            pthread_attr_getstack(&attributes,&base,&size);pthread_attr_destroy(&attributes);
+        }
+        low=reinterpret_cast<std::uintptr_t>(base);high=low+size;
+    }
+    if(value>=std::max(low,here)&&value<high)return true;
+    // The executable's own loaded segments (its constant and static data).
+    static const std::vector<std::pair<std::uintptr_t,std::uintptr_t>> image=[] {
+        std::vector<std::pair<std::uintptr_t,std::uintptr_t>> ranges;
+        dl_iterate_phdr([](dl_phdr_info* info,std::size_t,void* data) {
+            auto& out=*static_cast<std::vector<std::pair<std::uintptr_t,std::uintptr_t>>*>(data);
+            for(int i=0;i<info->dlpi_phnum;++i) {
+                const auto& segment=info->dlpi_phdr[i];
+                if(segment.p_type!=PT_LOAD||!(segment.p_flags&PF_R))continue;
+                const std::uintptr_t begin=info->dlpi_addr+segment.p_vaddr;
+                out.emplace_back(begin,begin+segment.p_memsz);
+            }
+            return 1; // the first object is the executable
+        },&ranges);
+        return ranges;
+    }();
+    for(const auto& [begin,end]:image)if(value>=begin&&value<end)return true;
+    return false;
+#endif
 }
 std::size_t gameBytesAfter(const void* pointer) {
     const auto value=reinterpret_cast<std::uintptr_t>(pointer);

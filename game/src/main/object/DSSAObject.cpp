@@ -183,7 +183,12 @@ ARM int DSSAData::getNullIndex(int index)
     return defineNullInfo[index];
 }
 
+#ifdef _MSC_VER
 inline const long& zeroL() { return 0L; }
+#else
+// GCC and Clang return a null reference for a temporary: a constant instead.
+inline const long& zeroL() { static const long value = 0L; return value; }
+#endif
 
 ARM DSSAObject::DSSAObject() : data_(0), palette_(0), flag_(0)
 {
@@ -426,7 +431,12 @@ ARM void DSSAObject::setupRoot()
 }
 
 int DSSAObject::priorityShift_ = 1;
+#ifdef _MSC_VER
 inline const long& zero2L() { return 0L; }
+#else
+// GCC and Clang return a null reference for a temporary: a constant instead.
+inline const long& zero2L() { static const long value = 0L; return value; }
+#endif
 
 ARM void DSSAObject::setPriority(int priority)
 {

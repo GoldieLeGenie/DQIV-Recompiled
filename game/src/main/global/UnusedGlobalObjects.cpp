@@ -23,6 +23,10 @@ namespace dss {
         return min(max(a, b), c);
     }
 }
+#if !defined(_MSC_VER) || defined(__clang__)
+// The other files call this instance (see BattleMenuPart.cpp).
+template dss::Fix32 dss::clamp<dss::Fix32>(dss::Fix32, dss::Fix32, dss::Fix32);
+#endif
 
 // Unreferenced global objects
 struct UnusedGlobalStage {

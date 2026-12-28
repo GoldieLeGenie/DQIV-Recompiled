@@ -6,7 +6,7 @@
 
 namespace pc {
 // The game's files (save, settings, journal) live in a "saves" folder beside
-// the executable.
+// the executable (on Linux, ~/.local/share/DQIV-PC when that one is read-only).
 std::filesystem::path saveDirectory();
 std::filesystem::path defaultSavePath();
 // Where earlier versions kept them (%LOCALAPPDATA%\DQIV-PC), empty if unknown.
@@ -24,6 +24,11 @@ public:
 private:
     std::filesystem::path path_;
     std::array<std::uint8_t,size> bytes_;
+#ifdef _WIN32
     void* lock_=nullptr;
+#else
+    int lockFile_=-1;
+    std::filesystem::path lockPath_;
+#endif
 };
 }

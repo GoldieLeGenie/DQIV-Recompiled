@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <memory>
 namespace pc {
@@ -16,4 +17,6 @@ private:
 };
 unsigned suspendNativeInterrupts();
 void resumeNativeInterrupts(unsigned depth);
+// The stack of the running SDK thread (its fiber), [low, high).
+bool currentStack(std::uintptr_t& low,std::uintptr_t& high);
 }

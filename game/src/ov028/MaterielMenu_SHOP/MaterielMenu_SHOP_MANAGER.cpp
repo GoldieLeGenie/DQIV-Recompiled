@@ -16,11 +16,24 @@ THUMB MaterielMenu_SHOP_MANAGER* MaterielMenu_SHOP_MANAGER::getSingleton()
 
 THUMB void MaterielMenu_SHOP_MANAGER::allClear()
 {
+#ifdef _MSC_VER
     for (int i = 0; i < 9; i++) {
         item_[i] = 0;
         itemPrice_[i] = 0;
         itemQuantity_[i] = 0;
     }
+#else
+    // The DS loop clears 9 entries of these 6-entry arrays, so the fields
+    // after them too: GCC and Clang would assume it stops at 6 (undefined
+    // behaviour). The same fields cleared, without leaving the object.
+    for (int i = 0; i < 6; i++) {
+        item_[i] = 0;
+        itemPrice_[i] = 0;
+        itemQuantity_[i] = 0;
+    }
+    sellQuantity_ = 0;
+    extraShop_ = 0;
+#endif
     shopType_ = 0;
     shopAction_ = 0;
     sellQuantity_ = 0;

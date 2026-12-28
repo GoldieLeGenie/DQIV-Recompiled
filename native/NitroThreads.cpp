@@ -1,6 +1,14 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <pthread.h>
+#include <sys/mman.h>
+#include <thread>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
 #include "NitroThreads.hpp"
 #include <algorithm>
 #include <cstring>
@@ -18,6 +26,62 @@ OSThreadInfo ThreadInfo{};
 static_assert(sizeof(OSThread)==0xc0 && sizeof(OSMutex)==0x18);
 namespace pc {
 namespace {
+#ifdef _WIN32
+using HostThreadId=DWORD;
+HostThreadId hostThreadId() {return GetCurrentThreadId();}
+#else
+// Windows fibers, with ucontext: each SDK thread has its own stack (mapped
+// with a guard page below it) and switches cooperatively on the same OS thread.
+using HostThreadId=std::thread::id;
+HostThreadId hostThreadId() {return std::this_thread::get_id();}
+struct HostFiber {
+    ucontext_t context{};
+    unsigned char* mapping=nullptr;
+    std::size_t mappingSize=0;
+    void (*entry)(void*)=nullptr;
+    void* argument=nullptr;
+};
+constexpr std::size_t fiberStack=8*1024*1024;
+// The stack the running fiber uses (for pointer checks, as Windows keeps it
+// in the thread's information block).
+thread_local std::uintptr_t stackLow=0,stackHigh=0;
+void threadStack(std::uintptr_t& low,std::uintptr_t& high) {
+    pthread_attr_t attributes;void* base=nullptr;std::size_t size=0;
+    if(pthread_getattr_np(pthread_self(),&attributes)==0) {
+        pthread_attr_getstack(&attributes,&base,&size);pthread_attr_destroy(&attributes);
+    }
+    low=reinterpret_cast<std::uintptr_t>(base);high=low+size;
+}
+void fiberStart(unsigned high,unsigned low) {
+    auto* fiber=reinterpret_cast<HostFiber*>((std::uintptr_t(high)<<16<<16)|low);
+    fiber->entry(fiber->argument);
+    std::terminate(); // a finished fiber never returns
+}
+HostFiber* createFiber(void (*entry)(void*),void* argument) {
+    const std::size_t page=std::size_t(sysconf(_SC_PAGESIZE));
+    auto fiber=std::make_unique<HostFiber>();
+    fiber->mappingSize=fiberStack+page;
+    void* mapping=mmap(nullptr,fiber->mappingSize,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_STACK,-1,0);
+    if(mapping==MAP_FAILED)return nullptr;
+    fiber->mapping=static_cast<unsigned char*>(mapping);
+    mprotect(fiber->mapping,page,PROT_NONE); // overflow faults instead of corrupting memory
+    if(getcontext(&fiber->context)!=0) {munmap(mapping,fiber->mappingSize);return nullptr;}
+    fiber->context.uc_stack.ss_sp=fiber->mapping+page;
+    fiber->context.uc_stack.ss_size=fiberStack;
+    fiber->context.uc_link=nullptr;
+    fiber->entry=entry;fiber->argument=argument;
+    const auto address=reinterpret_cast<std::uintptr_t>(fiber.get());
+    makecontext(&fiber->context,reinterpret_cast<void (*)()>(fiberStart),2,
+        unsigned(std::uint64_t(address)>>32),unsigned(address&0xffffffffu));
+    return fiber.release();
+}
+void deleteFiber(void* pointer) {
+    auto* fiber=static_cast<HostFiber*>(pointer);
+    if(!fiber)return;
+    if(fiber->mapping)munmap(fiber->mapping,fiber->mappingSize);
+    delete fiber;
+}
+#endif
 struct StopThread {};
 struct IrqGuard {
     unsigned previous=OS_DisableIRQ();
@@ -42,20 +106,26 @@ struct ThreadRuntime {
     OSThread eventThread{};
     unsigned nextId=1;
     bool converted=false,stopping=false;
-    DWORD ownerThread=GetCurrentThreadId();
+    HostThreadId ownerThread=hostThreadId();
 
     ThreadRuntime() {
         if(runtime)throw std::runtime_error("Native thread runtime already active");
         void* fiber;
+#ifdef _WIN32
         if(IsThreadAFiber())fiber=GetCurrentFiber();
         else {fiber=ConvertThreadToFiberEx(nullptr,FIBER_FLAG_FLOAT_SWITCH);converted=true;}
         if(!fiber)throw std::runtime_error("Could not initialize Windows fibers");
+#else
+        // The thread's own stack: its context is saved at the first switch.
+        fiber=new HostFiber{};converted=true;
+        threadStack(stackLow,stackHigh);
+#endif
         mainThread.state=1;mainThread.priority=16;
         records.emplace(&mainThread,std::make_unique<Record>(Record{this,&mainThread,fiber,nullptr,nullptr,true}));
         ThreadInfo={};ThreadInfo.current=&mainThread;ThreadInfo.list=&mainThread;runtime=this;
     }
     void assertOwner() const {
-        if(GetCurrentThreadId()!=ownerThread)throw std::runtime_error("SDK scheduler called outside its owning OS thread");
+        if(hostThreadId()!=ownerThread)throw std::runtime_error("SDK scheduler called outside its owning OS thread");
     }
     static ThreadRuntime& get() {if(!runtime)throw std::runtime_error("No native thread runtime is active");runtime->assertOwner();return *runtime;}
     void insert(OSThread* thread) {
@@ -93,10 +163,27 @@ struct ThreadRuntime {
     void switchTo(Record& next) {
         if(next.sdk==ThreadInfo.current)return;
         const auto depth=suspendNativeInterrupts();
+#ifdef _WIN32
         ThreadInfo.current=next.sdk;SwitchToFiber(next.fiber);
+#else
+        auto* from=static_cast<HostFiber*>(records.at(ThreadInfo.current)->fiber);
+        auto* to=static_cast<HostFiber*>(next.fiber);
+        const auto low=stackLow,high=stackHigh;
+        if(to->mapping) {
+            stackLow=reinterpret_cast<std::uintptr_t>(to->context.uc_stack.ss_sp);
+            stackHigh=stackLow+to->context.uc_stack.ss_size;
+        } else threadStack(stackLow,stackHigh);
+        ThreadInfo.current=next.sdk;
+        if(swapcontext(&from->context,&to->context)!=0)throw std::runtime_error("Could not switch native SDK thread");
+        stackLow=low;stackHigh=high;
+#endif
         resumeNativeInterrupts(depth);
     }
+#ifdef _WIN32
     static VOID WINAPI eventEntry(void* pointer) {
+#else
+    static void eventEntry(void* pointer) {
+#endif
         auto& r=*static_cast<ThreadRuntime*>(pointer);
         try {
             while(!r.stopping) {
@@ -115,7 +202,11 @@ struct ThreadRuntime {
         }
         eventThread.state=1;eventThread.priority=32;
         auto record=std::make_unique<Record>(Record{this,&eventThread});
+#ifdef _WIN32
         record->fiber=CreateFiberEx(64*1024,1024*1024,FIBER_FLAG_FLOAT_SWITCH,eventEntry,this);
+#else
+        record->fiber=createFiber(eventEntry,this);
+#endif
         if(!record->fiber)throw std::runtime_error("Could not allocate native event fiber");
         auto* result=record.get();records.emplace(&eventThread,std::move(record));return *result;
     }
@@ -140,7 +231,11 @@ struct ThreadRuntime {
         while(sdk->mutexQueue.head)removeMutex(sdk->mutexQueue.head);
         unlinkWait(sdk);erase(sdk);sdk->state=2;wakeQueue(&sdk->joinQueue);
     }
+#ifdef _WIN32
     static VOID WINAPI entry(void* pointer) {
+#else
+    static void entry(void* pointer) {
+#endif
         auto& r=*static_cast<Record*>(pointer);auto& owner=*r.owner;
         try {
             if(owner.stopping)throw StopThread{};
@@ -170,15 +265,31 @@ struct ThreadRuntime {
         for(auto& [sdk,record]:records)if(!record->main && sdk!=&eventThread && sdk->state!=2)wake(sdk);
         for(auto& [sdk,record]:records)if(!record->main && sdk!=&eventThread && sdk->state!=2)switchTo(*record);
         if(auto event=records.find(&eventThread);event!=records.end() && eventThread.state!=2)switchTo(*event->second);
+#ifdef _WIN32
         for(auto& [sdk,record]:records)if(!record->main)DeleteFiber(record->fiber);
         ThreadInfo={};runtime=nullptr;
         if(converted)ConvertFiberToThread();
+#else
+        for(auto& [sdk,record]:records)if(!record->main)deleteFiber(record->fiber);
+        ThreadInfo={};runtime=nullptr;
+        if(converted)delete static_cast<HostFiber*>(records.at(&mainThread)->fiber);
+        stackLow=stackHigh=0;
+#endif
     }
 };
 NitroThreads::NitroThreads():impl_(std::make_unique<ThreadRuntime>()) {}
 NitroThreads::~NitroThreads()=default;
 void NitroThreads::checkErrors() {if(!impl_->failures.empty())std::rethrow_exception(impl_->failures.front());}
 void NitroThreads::setIdleHandler(std::function<void()> handler) {impl_->idleHandler=std::move(handler);}
+bool currentStack(std::uintptr_t& low,std::uintptr_t& high) {
+#ifdef _WIN32
+    ULONG_PTR l=0,h=0;GetCurrentThreadStackLimits(&l,&h);low=l;high=h;
+#else
+    if(stackHigh) {low=stackLow;high=stackHigh;}
+    else threadStack(low,high);
+#endif
+    return high>low;
+}
 }
 extern "C" {
 void OS_InitThread() {(void)pc::ThreadRuntime::get();}
@@ -192,7 +303,11 @@ void func_020787c4(OSThread* sdk,void (*function)(void*),void* argument,void* st
     const unsigned top=0x7bf9dd5b,bottom=0xfddb597d;
     std::memcpy(memory,&top,4);std::memcpy(memory+size-4,&bottom,4);
     auto record=std::make_unique<pc::ThreadRuntime::Record>(pc::ThreadRuntime::Record{&r,sdk,nullptr,function,argument,false});
+#ifdef _WIN32
     record->fiber=CreateFiberEx(64*1024,1024*1024,FIBER_FLAG_FLOAT_SWITCH,pc::ThreadRuntime::entry,record.get());
+#else
+    record->fiber=pc::createFiber(pc::ThreadRuntime::entry,record.get());
+#endif
     if(!record->fiber)throw std::runtime_error("Could not allocate native SDK fiber");
     r.records.emplace(sdk,std::move(record));
     r.insert(sdk);

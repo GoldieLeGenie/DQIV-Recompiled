@@ -22,12 +22,14 @@
 #include "NitroWireless.hpp"
 #include "Input.hpp"
 #include "Settings.hpp"
+#ifdef _WIN32
 #include <share.h>
 // Laptops with two graphics chips run the game on the discrete one.
 extern "C" {
 __declspec(dllexport) unsigned long NvOptimusEnablement=1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance=1;
 }
+#endif
 extern "C" {
 #include <nitro/os/thread.h>
 }
@@ -39,13 +41,21 @@ extern "C" {
 #include <cstdio>
 #include <exception>
 #include <iostream>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <SDL3/SDL_messagebox.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 static_assert(sizeof(void*) == 4, "The original game resources contain 32-bit pointers");
 
 namespace {
+#ifdef _WIN32
 // The game's frame (the DS game, its 3D and the frames between) runs on this
 // thread: on processors with fast and efficient cores (Intel 12th generation
 // and later) Windows may give it an efficient one, or slow it down to save
@@ -80,6 +90,26 @@ void preferFastCores() {
         std::printf("Fast cores: %zu of %zu\n",fast.size(),all.size());
     }
 }
+#else
+// Linux's scheduler already moves a busy thread to the fast cores.
+void preferFastCores() {}
+// The DS keeps read-only data in RAM and the game writes to some of it
+// (battle effect parameters, for one): as with MSVC's /SECTION:.rdata,RW,
+// the executable's read-only data becomes writable before its code runs.
+__attribute__((constructor(101))) void writableConstants() {
+    dl_iterate_phdr([](dl_phdr_info* info,std::size_t,void*) {
+        const auto page=std::uintptr_t(sysconf(_SC_PAGESIZE));
+        for(int i=0;i<info->dlpi_phnum;++i) {
+            const auto& segment=info->dlpi_phdr[i];
+            if(segment.p_type!=PT_LOAD||(segment.p_flags&(PF_W|PF_X)))continue;
+            const std::uintptr_t begin=(info->dlpi_addr+segment.p_vaddr)&~(page-1);
+            const std::uintptr_t end=(info->dlpi_addr+segment.p_vaddr+segment.p_memsz+page-1)&~(page-1);
+            mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_WRITE);
+        }
+        return 1; // the first object is the executable
+    },nullptr);
+}
+#endif
 }
 
 static_assert(sizeof(DataObject) == 0x10);
@@ -102,7 +132,11 @@ void adoptPreviousSave() {
 }
 void showError(const std::string& text) {
     const auto message="Dragon Quest IV a rencontre une erreur et doit se fermer.\n\n"+text+"\n\nJournal : "+journalPath();
+#ifdef _WIN32
     MessageBoxA(nullptr,message.c_str(),"Dragon Quest IV",MB_OK|MB_ICONERROR);
+#else
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Dragon Quest IV",message.c_str(),nullptr);
+#endif
 }
 // The game's resources: packed inside the executable or, in a build tree, the
 // assets folder (the game's data) and the addons folder (the PC version's
@@ -116,7 +150,11 @@ pc::Assets openResources() {
             if(std::filesystem::is_directory(directory/name)) {assets.add(directory/name);break;}
             const auto parent=directory.parent_path();if(parent==directory)break;directory=parent;
         }
+#ifdef _WIN32
     if(!assets.contains("data/SOUND/sound_data.sdat"))throw std::runtime_error("Game data not found: build the game with build.ps1");
+#else
+    if(!assets.contains("data/SOUND/sound_data.sdat"))throw std::runtime_error("Game data not found: build the game with build.sh");
+#endif
     return assets;
 }
 }
@@ -131,9 +169,18 @@ int main() {
             std::filesystem::copy_options::overwrite_existing,ignored);
         // Shared opening: a second running copy of the game must not lose its
         // output (an exclusive journal would leave it without a stdout).
+#ifdef _WIN32
         if(FILE* file=_fsopen(journalPath().c_str(),"w",_SH_DENYWR))std::fclose(file);
         if(!std::freopen(journalPath().c_str(),"a",stdout))std::freopen("NUL","w",stdout);
         if(!std::freopen(journalPath().c_str(),"a",stderr))std::freopen("NUL","w",stderr);
+#else
+        // Started from a terminal, the game says where its output goes.
+        if(isatty(STDOUT_FILENO))std::printf("Dragon Quest IV: journal in %s\n",journalPath().c_str());
+        std::fflush(stdout);
+        if(FILE* file=std::fopen(journalPath().c_str(),"w"))std::fclose(file);
+        if(!std::freopen(journalPath().c_str(),"a",stdout))(void)!std::freopen("/dev/null","w",stdout);
+        if(!std::freopen(journalPath().c_str(),"a",stderr))(void)!std::freopen("/dev/null","w",stderr);
+#endif
     }
     try {
         std::cout.setf(std::ios::unitbuf);

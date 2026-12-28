@@ -4,8 +4,18 @@
 // unreferenced
 const short data_020b5fa8 = 0x1000;
 
+#ifdef _MSC_VER
 inline const long& enterLimitL() { return 0L; }
+#else
+// GCC and Clang return a null reference for a temporary: a constant instead.
+inline const long& enterLimitL() { static const long value = 0L; return value; }
+#endif
+#ifdef _MSC_VER
 inline const long& frontLimitL() { return 0L; }
+#else
+// GCC and Clang return a null reference for a temporary: a constant instead.
+inline const long& frontLimitL() { static const long value = 0L; return value; }
+#endif
 
 ARM void cmn::CommonCalculate::getDirByIdx(short dir, dss::Fix32Vector3& vec)
 {

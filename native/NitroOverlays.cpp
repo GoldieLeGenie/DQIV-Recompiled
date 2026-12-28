@@ -11,7 +11,8 @@ struct NitroOverlays::Impl {
     struct Module {
         OverlayImage image;
         std::vector<unsigned char> data, bss;
-        std::vector<OverlayFunction> destructors;
+        struct Destructor { OverlayDestructor function; void* argument; };
+        std::vector<Destructor> destructors;
         State state = State::absent;
     };
     std::vector<Module> modules;
@@ -34,7 +35,8 @@ struct NitroOverlays::Impl {
     static void destroy(Module& module) {
         // Destruction may register another object, as on the original SDK.
         while(!module.destructors.empty()) {
-            const auto function=module.destructors.back();module.destructors.pop_back();function();
+            const auto destructor=module.destructors.back();module.destructors.pop_back();
+            destructor.function(destructor.argument);
         }
     }
 };
@@ -84,10 +86,25 @@ void NitroOverlays::registerDestructor(unsigned id,OverlayFunction function) {
     auto* module=impl_->find(id);
     if(!module || module->state==Impl::State::absent || !function)
         throw std::runtime_error("An overlay object was constructed outside its module lifetime");
-    module->destructors.push_back(function);
+    module->destructors.push_back({[](void* argument) {reinterpret_cast<OverlayFunction>(argument)();},
+        reinterpret_cast<void*>(function)});
+}
+bool NitroOverlays::registerObjectDestructor(void* object,OverlayDestructor function,void* argument) {
+    if(!object || !function) return false;
+    const auto* byte=static_cast<const unsigned char*>(object);
+    const auto inside=[byte](const OverlayRange& range) {return byte>=range.begin && byte<range.end;};
+    for(auto& module:impl_->modules) {
+        if(!inside(module.image.data) && !inside(module.image.bss)) continue;
+        // A module's function run while it is not loaded keeps the process's
+        // own registration, as an object outside every module would.
+        if(module.state==Impl::State::absent) return false;
+        module.destructors.push_back({function,argument});
+        return true;
+    }
+    return false;
 }
 }
-extern "C" int __cdecl pcRegisterOverlayDestructor(unsigned id,pc::OverlayFunction function) {
+extern "C" int DQIV_CDECL pcRegisterOverlayDestructor(unsigned id,pc::OverlayFunction function) {
     if(!pc::current) throw std::runtime_error("Native overlay constructor ran before the overlay context");
     pc::current->registerDestructor(id,function);return 0;
 }
@@ -101,3 +118,13 @@ extern "C" int FS_UnloadOverlay(void* target,unsigned id) {
     if(!pc::current) throw std::runtime_error("FS_UnloadOverlay without a native overlay context");
     return pc::current->unload(id)?1:0;
 }
+#ifndef _MSC_VER
+// The game's objects in a module's sections are destroyed when it unloads
+// (MSVC: #pragma init_seg). The executable is linked with
+// --wrap=__cxa_atexit: every other registration keeps the C library's.
+extern "C" int __real___cxa_atexit(void (*function)(void*),void* object,void* dso);
+extern "C" int __wrap___cxa_atexit(void (*function)(void*),void* object,void* dso) {
+    if(pc::current && pc::current->registerObjectDestructor(object,function,object)) return 0;
+    return __real___cxa_atexit(function,object,dso);
+}
+#endif
