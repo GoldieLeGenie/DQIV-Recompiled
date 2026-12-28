@@ -3,7 +3,7 @@
 
 # Dragon Quest IV: native PC version
 
-The original Nintendo DS game (built from its decompilation) runs natively on Windows, without an emulator. It has HD rendering, both screens joined into one 16:9 picture, the mobile version's sound and the party chat back in every language.
+The original Nintendo DS game (built from its decompilation) runs natively on Windows and Linux, without an emulator. It has HD rendering, both screens joined into one 16:9 picture, the mobile version's sound and the party chat back in every language.
 
 ![The town in HD, 16:9](docs/images/town.jpg)
 
@@ -21,6 +21,10 @@ The game keeps its files in a `saves` folder next to the executable:
 | `journal.txt` | the log (details of an error, if the game stops) |
 
 Moving the game together with its `saves` folder keeps your progress. On the first start, a save from an earlier version (`%LOCALAPPDATA%\DQIV-PC`) is copied into `saves` automatically.
+
+### On Linux
+
+Run `dist/DragonQuestIV` (double-click it, or start it from a terminal). As on Windows, every resource is packed inside it and its `saves` folder is created beside it; when that folder cannot be written (the game copied into a system folder), the files go to `~/.local/share/DQIV-PC` instead. `dist/DragonQuestIV.desktop` adds the game to the applications menu: copy it into `~/.local/share/applications`. Screenshots (F12) are saved in `~/.local/share/DQIV-PC`.
 
 ### Default controls
 
@@ -45,7 +49,7 @@ Function keys:
 - **F9**: window size.
 - **F10**: stretch or keep proportions.
 - **F11**: fullscreen.
-- **F12**: PNG screenshot, saved in `%AppData\Roaming\DQIV-PC`.
+- **F12**: PNG screenshot, saved in `%AppData\Roaming\DQIV-PC` (Linux: `~/.local/share/DQIV-PC`).
 
 ## What's new
 
@@ -157,6 +161,14 @@ The 80 achievements of [RetroAchievements' set](https://retroachievements.org/ga
 
 ## Building
 
+### The setup window
+
+The easiest way: double-click **`Setup.bat`** (Windows) or **`Setup.sh`** (Linux). A window asks for your European ROM (`.nds`, or a `.zip` that holds it), the optional Android `.obb` and the game folder; it checks each file as soon as you choose it (a ROM of another region or a wrong `.obb` is named at once), then compiles the game, extracts your files, builds the game and adds it to the applications menu (Linux) or puts a shortcut on the desktop (Windows), each step with its progress and the build's log. "Play" starts the game at the end. It is in French and English.
+
+It needs Python 3.8 or later with Tkinter (Windows: python.org's installer, with "tcl/tk and IDLE" ticked; Debian/Ubuntu: `python3-tk`; Fedora: `python3-tkinter`; Arch: `tk`), and the same tools as the scripts below, which it runs to compile. Without a window: `python -m installer --rom FILE [--obb FILE] --dest DIR [--menu | --shortcut]`.
+
+### With the build scripts
+
 The project contains no game data: it comes from your own copies of the game. Put them in the `ROMandOBBfileHere` folder:
 
 | File | |
@@ -186,6 +198,61 @@ The extraction is done only once: later builds reuse `assets`. To redo it, delet
 
 The build is 32-bit (Win32), because the original game resources contain 32-bit pointers; it runs on 64-bit Windows. Intermediate files go to `build32`, which can be deleted afterwards: only `dist\DragonQuestIV.exe` matters.
 
+### Building on Linux
+
+The Linux version is the same game, built by GCC: a 32-bit (i386) program, like the Windows one, which runs on 64-bit Linux with the system's 32-bit libraries (the ones Steam also uses). It draws with OpenGL 3.3 through SDL (X11 or Wayland) and plays its sound through PipeWire, PulseAudio or ALSA.
+
+Put your ROM (and, optionally, the `.obb`) in `ROMandOBBfileHere` as above, install the tools and the 32-bit development files, then run `./build.sh`.
+
+**Debian, Ubuntu, Linux Mint, Pop!_OS**:
+
+```bash
+sudo dpkg --add-architecture i386 && sudo apt update
+sudo apt install build-essential g++-multilib cmake ninja-build pkg-config unzip \
+  libx11-dev:i386 libxext-dev:i386 libxcursor-dev:i386 libxi-dev:i386 libxfixes-dev:i386 \
+  libxrandr-dev:i386 libxss-dev:i386 libxtst-dev:i386 libxkbcommon-dev:i386 \
+  libwayland-dev:i386 wayland-protocols libgl-dev:i386 libegl-dev:i386 libgl1-mesa-dri:i386 \
+  libasound2-dev:i386 libpipewire-0.3-dev:i386 libudev-dev:i386
+```
+
+`libpipewire-0.3-dev:i386` lets SDL use PipeWire directly: on systems where ALSA's `default` device points to PipeWire, an ALSA-only build fails to open audio because the 32-bit `libasound_module_pcm_pipewire.so` plugin does not exist. `libasound2-dev:i386` provides the ALSA fallback. On Ubuntu 24.04 `libpulse-dev:i386` is not installable alongside the other `i386` development packages (glib multiarch dependency), so PulseAudio is omitted here.
+
+On immutable systems (Fedora Kinoite, Bazzite, SteamOS), `/usr` is read-only: run the build inside a distrobox container that has these 32-bit development packages (its home directory is shared, so the project can live in `$HOME`), while the compiled game runs on the host with its 32-bit runtime libraries.
+
+**Fedora**:
+
+```bash
+sudo dnf install gcc-c++ cmake ninja-build pkgconf unzip glibc-devel.i686 libstdc++-devel.i686 \
+  libstdc++-static.i686 libX11-devel.i686 libXext-devel.i686 libXcursor-devel.i686 libXi-devel.i686 \
+  libXfixes-devel.i686 libXrandr-devel.i686 libXScrnSaver-devel.i686 libXtst-devel.i686 \
+  libxkbcommon-devel.i686 wayland-devel.i686 mesa-libGL-devel.i686 mesa-libEGL-devel.i686 \
+  mesa-dri-drivers.i686 alsa-lib-devel.i686 pipewire-devel.i686 pulseaudio-libs-devel.i686 systemd-devel.i686
+```
+
+**Arch, Manjaro, EndeavourOS** (with the `[multilib]` repository enabled in `/etc/pacman.conf`):
+
+```bash
+sudo pacman -S --needed base-devel cmake ninja unzip lib32-gcc-libs lib32-glibc lib32-libx11 lib32-libxext \
+  lib32-libxcursor lib32-libxi lib32-libxfixes lib32-libxrandr lib32-libxss lib32-libxtst \
+  lib32-libxkbcommon lib32-wayland wayland-protocols lib32-mesa lib32-alsa-lib lib32-pipewire lib32-libpulse
+```
+
+With an NVIDIA card and its proprietary driver, its 32-bit libraries are needed too (Ubuntu: `libnvidia-gl-<version>:i386`; Arch: `lib32-nvidia-utils`), as for Steam.
+
+```bash
+./build.sh
+```
+
+The script works as `build.ps1`: it checks the compiler (a clear `ERROR:` with the packages to install when its 32-bit support is missing), compiles the game in `build-linux`, extracts the data from the ROM and the `.obb` once into `assets`, then writes `dist/DragonQuestIV`, `dist/DragonQuestIV.desktop` and the icon. At the end it warns when a 32-bit library the game opens at startup (OpenGL, X11 or Wayland, sound) is missing. Options after `./build.sh` go to CMake, for example `./build.sh -DDQIV_STATIC_RUNTIME=OFF`.
+
+Notes:
+- The C++ runtime is built into the executable when the system has its static 32-bit version (`libstdc++.a`); otherwise the game uses the system's 32-bit `libstdc++`.
+- The interface text (FPS counter, achievement notifications) uses the system's fonts, found by fontconfig (DejaVu Sans, Noto Sans, Liberation Sans...). `DQIV_FONT=/path/to/font.ttf` chooses another one.
+- `SDL_VIDEO_DRIVER=x11` or `SDL_VIDEO_DRIVER=wayland` chooses the window system. On laptops with two graphics chips, `DRI_PRIME=1` (Mesa) or `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia` (NVIDIA) runs the game on the dedicated one.
+- If the game stops, `saves/journal.txt` has the error and, after a crash, the addresses of the calls: `addr2line -f -C -e build-linux/DragonQuestIV 0x...` names them.
+
+What differs from the Windows build (`native/`, `cmake/`): SDK threads are `ucontext` fibers instead of Windows fibers; the crash handler and the DS-style division by zero use signals; each game module's data, zero-filled data and initializers are gathered by a generated linker script (`cmake/NativeOverlays.cmake`) instead of MSVC's `init_seg`, and its destructors are routed by `--wrap=__cxa_atexit`; read-only data is made writable at startup (MSVC: `/SECTION:.rdata,RW`); the interface text is drawn with stb_truetype instead of GDI. The game code itself builds unchanged, apart from a few places where GCC would read undefined behaviour differently from MSVC (a missing `return`, a loop past an array, references to temporaries, a three-entry message array declared with two).
+
 ### Project contents
 
 | Folder / file | Contents |
@@ -197,6 +264,9 @@ The build is 32-bit (Win32), because the original game resources contain 32-bit 
 | `assets\` | created by `build.ps1`: the game's data extracted from your ROM and `.obb` (never added to git) |
 | `icon\` | the game's icon (`DragonQuestIV.ico`, built into the executable) |
 | `docs\images\` | the pictures of this page |
-| `cmake\` | placement of the game's modules (DS overlays) |
+| `cmake\` | placement of the game's modules (DS overlays), the Linux 32-bit settings |
 | `build.bat` | double-click to run `build.ps1` |
 | `build.ps1` | builds the game and creates `dist\DragonQuestIV.exe` |
+| `build.sh` | Linux: builds the game and creates `dist/DragonQuestIV` |
+| `Setup.bat`, `Setup.sh` | open the setup window (`installer\`: the window, `gui.py`, over the command line, `backend.py`) |
+| `cmake/linux-i386.cmake` | Linux: the 32-bit build settings (used by `build.sh` and the `linux-game` preset) |

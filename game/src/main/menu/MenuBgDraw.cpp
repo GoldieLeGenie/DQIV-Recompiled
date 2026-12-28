@@ -238,6 +238,11 @@ THUMB int drawMenuText(int x, int y, int w, int h, int palette, int color, int a
         drawBgTextWrapped(g_menuWindowChars, left, y + offsetY, color, text, wrap);
         return left + getBgTextWidth();
     }
+#ifndef _MSC_VER
+    // Drawing disabled: the DS function returns what r0 holds, x (falling off
+    // the end would be undefined behaviour for GCC and Clang).
+    return x;
+#endif
 }
 
 THUMB int drawMenuNumber(int x, int y, int w, int h, int palette, int color, int align, int font, int value)
@@ -249,6 +254,9 @@ THUMB int drawMenuNumber(int x, int y, int w, int h, int palette, int color, int
         translateText(g_fullWidthCharTable, g_asciiCharTable, number, sizeof(number), buf);
         return drawMenuText(x, y, w, h, palette, color, align, font, (int)number, 0);
     }
+#ifndef _MSC_VER
+    return x; // as drawMenuText
+#endif
 }
 
 THUMB void drawMenuHpGauge(int x, int y, int percent)

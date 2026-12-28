@@ -43,7 +43,19 @@ namespace {
 constexpr int triggerThreshold=16000;
 }
 
+#ifndef _WIN32
+namespace {
+// The window's icon (Windows takes it from the executable's resources).
+const unsigned char windowIcon[]={
+#include "WindowIcon.inc"
+};
+}
+#endif
 GameWindow::GameWindow(bool hidden,bool mute):hidden_(hidden) {
+#ifndef _WIN32
+    // Desktops (Wayland above all) match the window to DragonQuestIV.desktop.
+    SDL_SetHint(SDL_HINT_APP_ID,"DragonQuestIV");
+#endif
     require(SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD));
     try {
         require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3));
@@ -53,6 +65,11 @@ GameWindow::GameWindow(bool hidden,bool mute):hidden_(hidden) {
         window_=SDL_CreateWindow("Dragon Quest IV",1280,720,
             SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY|(hidden?SDL_WINDOW_HIDDEN:0));
         require(window_!=nullptr);
+#ifndef _WIN32
+        if(SDL_Surface* icon=SDL_LoadPNG_IO(SDL_IOFromConstMem(windowIcon,sizeof windowIcon),true)) {
+            SDL_SetWindowIcon(window_,icon);SDL_DestroySurface(icon);
+        }
+#endif
         context_=SDL_GL_CreateContext(window_);
         require(context_!=nullptr);
         require(SDL_GL_MakeCurrent(window_,static_cast<SDL_GLContext>(context_)));

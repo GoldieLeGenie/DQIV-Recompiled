@@ -175,7 +175,7 @@ THUMB void MaterielMenu_SHOP_VALUE::checkHaveMoney()
             return;
         }
     }
-    int mes[2];
+    int mes[3]; // overMoney writes three message IDs (the DS array had two)
     if (MaterielMenu_SHOP_MANAGER::getSingleton()->sellItem(activeItem_, activeChara_, -1)) {
         if (MaterielMenu_SHOP_MANAGER::getSingleton()->sellOK(activeChara_) == false) {
             MaterielMenu_SHOP_MESSAGE_MANAGER::getSingleton()->sellEnd(true, mes);

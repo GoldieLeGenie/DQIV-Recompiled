@@ -40,6 +40,14 @@ namespace dss {
         return x;
     }
 }
+#if !defined(_MSC_VER) || defined(__clang__)
+// GCC and Clang emit an implicit instance only where it is not inlined: the
+// other files call these, as MSVC lets them.
+template int dss::max<int>(int, int);
+template int dss::min<int>(int, int);
+template int dss::clamp<int>(int, int, int);
+template int dss::loop<int>(int, int, int);
+#endif
 
 BattleMenuPart g_BattleMenuPart;
 

@@ -78,6 +78,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Configuration failed (see the messages above)' }
     & $cmake --build --preset windows-game --parallel 8
     if ($LASTEXITCODE -ne 0) { throw 'Build failed (see the messages above)' }
+    # The setup window (installer\gui.py) only needs the compiled programs: it extracts and packs itself.
+    if ($env:DQIV_COMPILE_ONLY) { Write-Host 'Compiled'; return }
     $pack = '.\build32\Release\dqiv_pack.exe'
     $inbox = 'ROMandOBBfileHere'
 
